@@ -421,14 +421,15 @@ export function actualizarTurno(db) {
                                     return res.status(404).json({ mensaje: "Turno no encontrado" });
                                 }
 
-                                enviarNotificacionTurno(db, {
-                                    idUsuario,
-                                    idServicio: servicio.id,
-                                    tipo: 'modificacion',
-                                    motivo,
-                                    anterior: turnoAnterior.fecha_hora_inicio,
-                                    actual: fechaHoraInicio,
-                                });
+                    enviarNotificacionTurno(db, {
+                        idUsuario: idUsuario,
+                        idServicio: servicio.id,
+                        idServicioAnterior: turnoAnterior.id_servicio,
+                        tipo: 'modificacion',
+                        motivo,
+                        anterior: turnoAnterior.fecha_hora_inicio,
+                        actual: fechaHoraInicio
+                    });
 
                                 res.json({ mensaje: "Turno actualizado" });
                             }

@@ -31,8 +31,25 @@ export function normalizarTelefono(telefono) {
     return num.length >= 11 && num.length <= 15 ? num : null;
 }
 
+function esMismoDia(fecha) {
+    if (!fecha) return false;
+    const f = new Date(fecha);
+    if (isNaN(f.getTime())) return false;
+    const hoy = new Date();
+    return f.getFullYear() === hoy.getFullYear() && f.getMonth() === hoy.getMonth() && f.getDate() === hoy.getDate();
+}
+
+function formatearHora(valor) {
+    if (!valor) return null;
+    const fecha = new Date(valor);
+    if (isNaN(fecha.getTime())) return String(valor);
+    const hora = String(fecha.getHours()).padStart(2, '0');
+    const minutos = String(fecha.getMinutes()).padStart(2, '0');
+    return `${hora}:${minutos}`;
+}
+
 export function armarMensaje(tipo, { servicio, motivo, anterior, actual, monto, metodo }) {
-    const ubicacion = process.env.UBICACION_NEGOCIO || 'Consultar ubicación';
+    const ubicacion = process.env.UBICACION_NEGOCIO || 'Consultar ubicaciA3n';
     const servicioTexto = servicio ? `${servicio.tipo} - $${servicio.precio}` : 'Servicio no disponible';
     const lineas = [];
 
@@ -41,7 +58,7 @@ export function armarMensaje(tipo, { servicio, motivo, anterior, actual, monto, 
         lineas.push(`Servicio: ${servicioTexto}`);
         if (actual) lineas.push(`Fecha: ${formatearFecha(actual)}`);
         if (monto !== undefined && monto !== null) lineas.push(`Monto: $${monto}`);
-        if (metodo) lineas.push(`Método: ${metodo}`);
+        if (metodo) lineas.push(`MActodo: ${metodo}`);
     } else if (tipo === 'modificacion') {
         lineas.push('TURNO MODIFICADO');
         lineas.push(`Servicio: ${servicioTexto}`);
@@ -58,8 +75,18 @@ export function armarMensaje(tipo, { servicio, motivo, anterior, actual, monto, 
         if (actual) lineas.push(`Fecha: ${formatearFecha(actual)}`);
     }
 
-    lineas.push(`Dirección: ${ubicacion}`);
+    lineas.push(`DirecciA3n: ${ubicacion}`);
     return lineas.join('\n');
+}
+
+function armarMensajePeluquero(tipo, { nombreCliente, servicio, servicioAnterior, anterior, actual }) {
+    const nombre = nombreCliente || 'Un cliente';
+    const servicioTexto = servicio ? `${servicio.tipo} por $${servicio.precio}` : 'un servicio';
+    if (tipo === 'modificacion') {
+        const servicioAnteriorTexto = servicioAnterior ? `${servicioAnterior.tipo}` : (servicio ? servicio.tipo : 'un servicio');
+        return `El cliente ${nombre} ha modificado su turno de ${servicioAnteriorTexto} a las ${formatearHora(anterior) || '-'} por ${servicioTexto} a las ${formatearHora(actual) || '-'}`;
+    }
+    return `El cliente ${nombre} ha reservado un turno para ${servicioTexto} a las ${formatearHora(actual) || '-'}`;
 }
 
 function registrar(db, { idUsuario, tipo, motivo, telefonoDestino, mensaje, estado, fechaEnvio }) {
@@ -72,11 +99,45 @@ function registrar(db, { idUsuario, tipo, motivo, telefonoDestino, mensaje, esta
     );
 }
 
-// Fire-and-forget: arma el aviso de turno, lo envía por WhatsApp a través de
+function enviarNotificacionPeluqueros(db, { idUsuario, tipo, anterior, actual, servicio, servicioAnterior, nombreCliente }) {
+    if (process.env.NOTIFICACIONES_ACTIVO !== 'true') return;
+    if (!gatewayConfigurado()) return;
+    const aplica = (tipo === 'creacion' && esMismoDia(actual)) || (tipo === 'modificacion' && (esMismoDia(actual) || esMismoDia(anterior)));
+    if (!aplica) return;
+
+    db.query('select id, nombre, telefono from usuarios where rol = ? and telefono is not null', ['peluquero'], (errPel, peluqueros) => {
+        if (errPel) {
+            console.error('[notificaciones] No se pudieron obtener peluqueros:', errPel.message);
+            return;
+        }
+        if (!peluqueros || peluqueros.length === 0) return;
+
+        const mensaje = armarMensajePeluquero(tipo, { nombreCliente, servicio, servicioAnterior, anterior, actual });
+        peluqueros.forEach((peluquero) => {
+            const telefonoDestino = normalizarTelefono(peluquero.telefono);
+            const base = { idUsuario, tipo, motivo: null, telefonoDestino, mensaje, fechaEnvio: new Date() };
+            if (!telefonoDestino) {
+                console.log('[notificaciones] Aviso a peluquero omitido (telefono invalido): ' + peluquero.nombre);
+                return registrar(db, { ...base, estado: 'omitida' });
+            }
+            enviarWhatsapp(telefonoDestino, mensaje)
+                .then((sid) => {
+                    console.log(`[notificaciones] WhatsApp a peluquero ${peluquero.nombre} (+${telefonoDestino}) (sid: ${sid}):\n${mensaje}`);
+                    registrar(db, { ...base, estado: 'enviada' });
+                })
+                .catch((err) => {
+                    console.error(`[notificaciones] Error enviando WhatsApp a peluquero ${peluquero.nombre}:`, err.message);
+                    registrar(db, { ...base, estado: 'error' });
+                });
+        });
+    });
+}
+
+// Fire-and-forget: arma el aviso de turno, lo envA-a por WhatsApp a travAcs de
 // Green API y lo registra en `notificaciones` con el estado resultante. Un fallo
-// del envío nunca bloquea la operación del turno.
+// del envA-o nunca bloquea la operaciA3n del turno.
 export function enviarNotificacionTurno(db, datos) {
-    const { idUsuario, idServicio, tipo, motivo, anterior, actual, monto, metodo } = datos;
+    const { idUsuario, idServicio, tipo, motivo, anterior, actual, monto, metodo, idServicioAnterior } = datos;
 
     db.query('select nombre, telefono from usuarios where id = ?', [idUsuario], (errUsr, usuarios) => {
         if (errUsr || !usuarios || usuarios.length === 0) {
@@ -91,22 +152,33 @@ export function enviarNotificacionTurno(db, datos) {
             const telefonoDestino = normalizarTelefono(usuario.telefono);
             const base = { idUsuario, tipo, motivo, telefonoDestino, mensaje, fechaEnvio: new Date() };
 
+            // Aviso extra a peluqueros solo cuando el turno es/reserva para el mismo dia
+            // (creacion o modificacion). Se dispara una vez conocido el cliente y el servicio.
+            if (tipo === 'modificacion' && idServicioAnterior) {
+                db.query('select tipo, precio from servicios where id = ?', [idServicioAnterior], (errPrev, prevs) => {
+                    const servicioAnterior = (!errPrev && prevs && prevs.length > 0) ? prevs[0] : null;
+                    enviarNotificacionPeluqueros(db, { idUsuario, tipo, anterior, actual, servicio, servicioAnterior, nombreCliente: usuario.nombre });
+                });
+            } else {
+                enviarNotificacionPeluqueros(db, { idUsuario, tipo, anterior, actual, servicio, servicioAnterior: null, nombreCliente: usuario.nombre });
+            }
+
             if (process.env.NOTIFICACIONES_ACTIVO !== 'true') {
                 console.log('[notificaciones] Aviso omitido (notificaciones desactivadas):\n' + mensaje);
                 return registrar(db, { ...base, estado: 'omitida' });
             }
 
             if (!telefonoDestino) {
-                console.log('[notificaciones] Aviso omitido (teléfono inválido):\n' + mensaje);
+                console.log('[notificaciones] Aviso omitido (telefono invalido):\n' + mensaje);
                 return registrar(db, { ...base, estado: 'omitida' });
             }
 
-            // Lista blanca demo (WHATSAPP_WHITELIST): si está definida, solo se
-            // envía a los números listados (separados por coma, normalizados).
-            // Vacía o inexistente = sin restricción (comportamiento de producción).
+            // Lista blanca demo (WHATSAPP_WHITELIST): si estA definida, solo se
+            // envA-a a los nA?meros listados (separados por coma, normalizados).
+            // VacA-a o inexistente = sin restricciA3n (comportamiento de producciA3n).
             const listaBruta = process.env.WHATSAPP_WHITELIST;
             if (listaBruta && listaBruta.trim() && !listaBruta.split(',').map((tel) => normalizarTelefono(tel)).includes(telefonoDestino)) {
-                console.log('[notificaciones] Aviso omitido (teléfono fuera de la lista blanca):\n' + mensaje);
+                console.log('[notificaciones] Aviso omitido (telefono fuera de la lista blanca):\n' + mensaje);
                 return registrar(db, { ...base, estado: 'omitida' });
             }
 
