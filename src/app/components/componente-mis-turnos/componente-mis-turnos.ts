@@ -1,5 +1,5 @@
 import { Component, inject, OnInit, signal } from '@angular/core';
-import { Router, RouterLink } from "@angular/router";
+import { ActivatedRoute, Router, RouterLink } from "@angular/router";
 import { TurnoService } from '../../turno/services/turno-service';
 import { Turno } from '../../turno/interface/turno.interface';
 import { ServicioService } from '../../servicio/services/servicio-service';
@@ -19,6 +19,7 @@ export class ComponenteMisTurnos implements OnInit {
   ss: ServicioService = inject(ServicioService);
   us: UsuarioService = inject(UsuarioService);
   r: Router = inject(Router);
+  route: ActivatedRoute = inject(ActivatedRoute);
   turnos = this.ts.getTurnosSignal();
   cargando = signal(true);
   private inicioCarga = Date.now();
@@ -49,9 +50,9 @@ export class ComponenteMisTurnos implements OnInit {
     const partes = turno.fechaHoraInicio.split(', ');
     if (partes.length === 2 && /^\d{1,2}:\d{2}/.test(partes[1])) {
       const horas = partes[1].split(':').slice(0, 2).join(':');
-      return `¿Cancelar el turno de ${turno.servicio.tipo} del ${partes[0]} a las ${horas}? Esta acción no se puede deshacer.`;
+      return `Cancelar el turno de ${turno.servicio.tipo} del ${partes[0]} a las ${horas}? Si faltan 15 minutos o menos se debera abonar el 50% por Mercado Pago para confirmar la cancelacion.`;
     }
-    return `¿Cancelar el turno de ${turno.servicio.tipo} (${turno.fechaHoraInicio})? Esta acción no se puede deshacer.`;
+    return `Cancelar el turno de ${turno.servicio.tipo} (${turno.fechaHoraInicio})? Si faltan 15 minutos o menos se debera abonar el 50% por Mercado Pago para confirmar la cancelacion.`;
   }
   ngOnInit(): void {
     this.ts.limpiarTurnosSignal();
@@ -104,12 +105,27 @@ export class ComponenteMisTurnos implements OnInit {
 
   cancelarTurno(id: string | undefined) {
     if (!id) return;
-    this.ts.deleteTurno(id).subscribe({
-      next: () => {
-        this.ts.removerTurno(id);
-        this.toastService.mostrarMensaje('Turno cancelado correctamente.')
-      }, error: (err) => {
+    this.ts.solicitarCancelacion(id).subscribe({
+      next: (resp: any) => {
+        if (resp?.cancelado) {
+          this.ts.removerTurno(id);
+          this.toastService.mostrarMensaje('Turno cancelado correctamente.');
+          return;
+        }
+        if (resp?.requierePago && resp?.initPoint) {
+          const monto = resp?.monto != null ? ` ($${resp.monto})` : '';
+          const ir = window.confirm(`Faltan 15 minutos o menos para el turno. Para cancelarlo debes abonar una penalidad del 50%${monto} por Mercado Pago. ?Continuar al pago?`);
+          if (ir) {
+            window.location.href = resp.initPoint;
+          }
+          return;
+        }
+        this.toastService.mostrarMensaje('No se pudo procesar la cancelacion.', true);
+      },
+      error: (err) => {
         console.log(err);
+        const mensaje = err?.error?.mensaje || 'No se pudo cancelar el turno.';
+        this.toastService.mostrarMensaje(mensaje, true);
       }
     });
   };

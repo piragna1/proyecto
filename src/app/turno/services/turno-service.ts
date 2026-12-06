@@ -51,4 +51,7 @@ export class TurnoService {
   deleteTurno(id: string | null): Observable<Turno> {
     return this.http.delete<Turno>(this.url + '/' + id);
   };
+  solicitarCancelacion(id: string): Observable<any> {
+    return this.http.post<any>(this.url + '/' + id + '/solicitar-cancelacion', {});
+  };
 };

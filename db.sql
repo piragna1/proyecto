@@ -56,3 +56,21 @@ create table if not exists pagos(
     constraint fk_pagos_turno foreign key (id_turno) references turnos(id) ON DELETE SET NULL,
     constraint fk_pagos_usuario foreign key (id_usuario) references usuarios(id) ON DELETE SET NULL
 );
+drop table if exists cancelaciones_turno;
+create table if not exists cancelaciones_turno(
+    id int auto_increment primary key,
+    id_turno int,
+    id_usuario int,
+    monto decimal(10,2) not null,
+    estado varchar(20) not null,
+    mp_preference_id varchar(100),
+    mp_payment_id varchar(100) unique,
+    external_reference varchar(120) unique,
+    nombre_cliente varchar(100),
+    servicio_tipo varchar(50),
+    horario_turno varchar(100),
+    fecha_creacion datetime not null default current_timestamp,
+    fecha_actualizacion datetime not null default current_timestamp on update current_timestamp,
+    constraint fk_cancelaciones_turno foreign key (id_turno) references turnos(id) ON DELETE SET NULL,
+    constraint fk_cancelaciones_usuario foreign key (id_usuario) references usuarios(id) ON DELETE SET NULL
+);

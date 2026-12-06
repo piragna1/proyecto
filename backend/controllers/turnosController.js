@@ -1,4 +1,5 @@
 import { enviarNotificacionTurno } from '../services/notificacionesService.js';
+import { crearPreferenciaCancelacion, mercadoPagoConfigurado, obtenerPagoMercadoPago } from '../services/mercadoPagoService.js';
 
 // Franja horaria en la que se pueden agendar turnos (extremos incluidos).
 // Los servicios no tienen duración cargada, así que la restricción aplica solo
@@ -271,67 +272,193 @@ export function insertarTurnoMostrador(db) {
     };
 };
 
+function borrarTurnoYNotificar(db, turno, res, payloadExtra = {}) {
+    db.query('delete from turnos where id = ?', [turno.id], (err, result) => {
+        if (err) {
+            return res.status(500).json({ mensaje: "Error al eliminar turno" });
+        }
+        if (!result || result.affectedRows === 0) {
+            return res.status(404).json({ mensaje: "Turno no encontrado" });
+        }
+        enviarNotificacionTurno(db, {
+            idUsuario: turno.id_usuario,
+            idServicio: turno.id_servicio,
+            tipo: 'eliminacion',
+            anterior: turno.fecha_hora_inicio,
+        });
+        return res.json({ mensaje: "Turno eliminado", cancelado: true, requierePago: false, ...payloadExtra });
+    });
+}
+
 export function eliminarTurno(db) {
     return (req, res) => {
         const { id } = req.params;
-        
         if (!id || isNaN(id)) {
-            return res.status(400).json({ mensaje: "ID inválido" });
+            return res.status(400).json({ mensaje: "ID invalido" });
         }
-
-        // El peluquero no elimina turnos; el cliente solo puede eliminar turnos propios
         db.query('select * from turnos where id = ?', [id], (errCheck, filas) => {
             if (errCheck) {
                 return res.status(500).json({ mensaje: "Error al verificar turno" });
             }
-
             if (!filas || filas.length === 0) {
                 return res.status(404).json({ mensaje: "Turno no encontrado" });
             }
-
             if (req.user.rol === 'peluquero') {
                 return res.status(403).json({ mensaje: "No autorizado" });
             }
-
             if (req.user.rol === 'cliente' && Number(filas[0].id_usuario) !== Number(req.user.id)) {
                 return res.status(403).json({ mensaje: "No autorizado" });
             }
-
             db.query('select id from pagos where id_turno = ?', [id], (errPago, pagos) => {
                 if (errPago) {
                     return res.status(500).json({ mensaje: "Error al verificar pago" });
                 }
-
                 if (pagos && pagos.length > 0) {
                     return res.status(400).json({ mensaje: "No se puede eliminar un turno ya pagado" });
                 }
-
-                const turnoEliminado = filas[0];
-
-                db.query('delete from turnos where id = ?', [id],
-                    (err, result) => {
-                        if (err) {
-                            return res.status(500).json({ mensaje: "Error al eliminar turno" });
-                        }
-                        
-                        if (!result || result.affectedRows === 0) {
-                            return res.status(404).json({ mensaje: "Turno no encontrado" });
-                        }
-
-                        enviarNotificacionTurno(db, {
-                            idUsuario: turnoEliminado.id_usuario,
-                            idServicio: turnoEliminado.id_servicio,
-                            tipo: 'eliminacion',
-                            anterior: turnoEliminado.fecha_hora_inicio,
-                        });
-                        
-                        res.json({ mensaje: "Turno eliminado" });
-                    }
-                );
+                return borrarTurnoYNotificar(db, filas[0], res);
             });
         });
     };
 };
+
+
+export function solicitarCancelacionTurno(db) {
+    return async (req, res) => {
+        const { id } = req.params;
+        if (!id || isNaN(id)) {
+            return res.status(400).json({ mensaje: "ID invalido" });
+        }
+        if (req.user.rol !== 'cliente') {
+            return res.status(403).json({ mensaje: "Solo el cliente puede solicitar esta cancelacion" });
+        }
+
+        db.query(
+            `select t.*, s.tipo as servicio_tipo, s.precio as servicio_precio, u.nombre as nombre_cliente
+             from turnos t
+             join servicios s on s.id = t.id_servicio
+             join usuarios u on u.id = t.id_usuario
+             where t.id = ?`,
+            [id],
+            (errTurno, filas) => {
+                if (errTurno) return res.status(500).json({ mensaje: "Error al verificar turno" });
+                if (!filas || filas.length === 0) return res.status(404).json({ mensaje: "Turno no encontrado" });
+
+                const turno = filas[0];
+                if (Number(turno.id_usuario) !== Number(req.user.id)) {
+                    return res.status(403).json({ mensaje: "No autorizado" });
+                }
+
+                db.query('select id from pagos where id_turno = ?', [id], async (errPago, pagos) => {
+                    if (errPago) return res.status(500).json({ mensaje: "Error al verificar pago" });
+                    if (pagos && pagos.length > 0) {
+                        return res.status(400).json({ mensaje: "No se puede cancelar un turno ya pagado" });
+                    }
+
+                    const inicio = new Date(turno.fecha_hora_inicio);
+                    const ahora = new Date();
+                    const minRest = (inicio.getTime() - ahora.getTime()) / 60000;
+
+                    if (minRest <= 0) {
+                        return res.status(400).json({ mensaje: "No se puede cancelar un turno que ya paso o esta en curso" });
+                    }
+
+                    if (minRest > 15) {
+                        return borrarTurnoYNotificar(db, turno, res);
+                    }
+
+                    if (!mercadoPagoConfigurado()) {
+                        return res.status(503).json({ mensaje: "La cancelacion tardia requiere pago online, pero Mercado Pago no esta configurado" });
+                    }
+                    if (!process.env.BACKEND_PUBLIC_URL || !process.env.BACKEND_PUBLIC_URL.trim()) {
+                        return res.status(503).json({ mensaje: "Falta BACKEND_PUBLIC_URL para confirmar el pago por webhook" });
+                    }
+
+                    const monto = Number((Number(turno.servicio_precio) * 0.5).toFixed(2));
+                    if (!Number.isFinite(monto) || monto <= 0) {
+                        return res.status(500).json({ mensaje: "No se pudo calcular el monto de penalidad" });
+                    }
+
+                    db.query(
+                        "select * from cancelaciones_turno where id_turno = ? and id_usuario = ? and estado = 'pendiente' order by id desc limit 1",
+                        [turno.id, turno.id_usuario],
+                        async (errBusq, pendientes) => {
+                            if (errBusq) return res.status(500).json({ mensaje: "Error al verificar cancelacion pendiente" });
+                            const pendiente = pendientes && pendientes[0];
+
+                            const reusar = pendiente && pendiente.mp_preference_id && pendiente.monto && Number(pendiente.monto) === monto;
+                            try {
+                                let initPoint = null;
+                                let preferenceId = pendiente ? pendiente.mp_preference_id : null;
+                                let externalReference = pendiente ? pendiente.external_reference : null;
+
+                                if (!reusar) {
+                                    externalReference = `cancelacion-${turno.id}-${turno.id_usuario}-${Date.now()}`;
+                                    const pref = await crearPreferenciaCancelacion({
+                                        turnoId: turno.id,
+                                        usuarioId: turno.id_usuario,
+                                        monto,
+                                        descripcion: `Penalidad 50% cancelacion tardia - ${turno.servicio_tipo}`,
+                                        externalReference
+                                    });
+                                    initPoint = pref.initPoint;
+                                    preferenceId = pref.id;
+                                }
+
+                                const guardarRespuesta = (idCancelacion) => {
+                                    if (!initPoint) {
+                                        // Reusar preferencia previa: reconstruir init_point no es posible sin guardarlo; crear una nueva limpia
+                                        return crearPreferenciaCancelacion({
+                                            turnoId: turno.id,
+                                            usuarioId: turno.id_usuario,
+                                            monto,
+                                            descripcion: `Penalidad 50% cancelacion tardia - ${turno.servicio_tipo}`,
+                                            externalReference: externalReference || `cancelacion-${turno.id}-${turno.id_usuario}-${Date.now()}`
+                                        }).then((pref) => {
+                                            db.query('update cancelaciones_turno set mp_preference_id = ?, external_reference = ?, monto = ?, fecha_actualizacion = now() where id = ?', [pref.id, externalReference, monto, idCancelacion]);
+                                            return res.json({ cancelado: false, requierePago: true, monto, initPoint: pref.initPoint, cancelacionId: idCancelacion });
+                                        }).catch((e) => {
+                                            console.error('[cancelacion] Error recreando preferencia MP:', e.message);
+                                            return res.status(502).json({ mensaje: 'No se pudo iniciar el pago con Mercado Pago' });
+                                        });
+                                    }
+                                    return res.json({ cancelado: false, requierePago: true, monto, initPoint, cancelacionId: idCancelacion });
+                                };
+
+                                if (pendiente) {
+                                    db.query(
+                                        'update cancelaciones_turno set monto = ?, mp_preference_id = ?, external_reference = ?, estado = ?, fecha_actualizacion = now() where id = ?',
+                                        [monto, preferenceId, externalReference, 'pendiente', pendiente.id],
+                                        (errUpd) => {
+                                            if (errUpd) return res.status(500).json({ mensaje: "Error al actualizar cancelacion pendiente" });
+                                            return guardarRespuesta(pendiente.id);
+                                        }
+                                    );
+                                } else {
+                                    db.query(
+                                        `insert into cancelaciones_turno (id_turno, id_usuario, monto, estado, mp_preference_id, external_reference, nombre_cliente, servicio_tipo, horario_turno)
+                                         values (?,?,?,?,?,?,?,?,?)`,
+                                        [turno.id, turno.id_usuario, monto, 'pendiente', preferenceId, externalReference, turno.nombre_cliente, turno.servicio_tipo, turno.fecha_hora_inicio],
+                                        (errIns, resultIns) => {
+                                            if (errIns) {
+                                                console.error('[cancelacion] Error guardando cancelacion:', errIns.message);
+                                                return res.status(500).json({ mensaje: "Error al registrar cancelacion pendiente" });
+                                            }
+                                            return guardarRespuesta(resultIns.insertId);
+                                        }
+                                    );
+                                }
+                            } catch (e) {
+                                console.error('[cancelacion] Error creando preferencia MP:', e.message);
+                                return res.status(502).json({ mensaje: 'No se pudo iniciar el pago con Mercado Pago' });
+                            }
+                        }
+                    );
+                });
+            }
+        );
+    };
+}
 
 export function actualizarTurno(db) {
     return (req, res) => {

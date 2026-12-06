@@ -3,6 +3,7 @@
 // y expone el historial con total recaudado. El pago guarda un snapshot del cliente,
 // servicio y horario para conservar el historial aunque el turno luego se elimine.
 import { enviarNotificacionTurno } from '../services/notificacionesService.js';
+import { obtenerPagoMercadoPago } from '../services/mercadoPagoService.js';
 
 const METODOS_VALIDOS = ['efectivo', 'transferencia'];
 
@@ -181,5 +182,132 @@ export function obtenerPagos(db) {
             const total = (pagos || []).reduce((acc, p) => acc + Number(p.monto), 0);
             return res.json({ pagos: pagos || [], total });
         });
+    };
+}
+
+export function webhookMercadoPago(db) {
+    return async (req, res) => {
+        try {
+            const topic = req.query?.topic || req.query?.type || req.body?.type || req.body?.topic;
+            const paymentId = req.query?.['data.id'] || req.query?.id || req.body?.data?.id || (topic === 'payment' ? req.body?.id : null);
+
+            // MP puede enviar otros tipos de notificaciones; responder 200 para no reintentar innecesariamente.
+            if (topic && topic !== 'payment') {
+                return res.status(200).json({ recibido: true });
+            }
+            if (!paymentId) {
+                return res.status(200).json({ recibido: true });
+            }
+
+            let pagoMp;
+            try {
+                pagoMp = await obtenerPagoMercadoPago(paymentId);
+            } catch (e) {
+                console.error('[mp-webhook] No se pudo consultar el pago:', e.message);
+                return res.status(200).json({ recibido: true });
+            }
+
+            const estado = pagoMp?.status;
+            const externalReference = pagoMp?.external_reference;
+            const metadata = pagoMp?.metadata || {};
+            const turnoId = metadata.turno_id || metadata.turnoId || (externalReference ? Number(String(externalReference).split('-')[1]) : null);
+            const usuarioId = metadata.usuario_id || metadata.usuarioId || (externalReference ? Number(String(externalReference).split('-')[2]) : null);
+
+            if (!turnoId) {
+                console.error('[mp-webhook] Pago sin turno asociado:', paymentId);
+                return res.status(200).json({ recibido: true });
+            }
+
+            db.query(
+                "select * from cancelaciones_turno where id_turno = ? and (id_usuario = ? or ? is null) order by id desc limit 1",
+                [turnoId, usuarioId, usuarioId],
+                (errBusq, filas) => {
+                    if (errBusq) {
+                        console.error('[mp-webhook] Error buscando cancelacion:', errBusq.message);
+                        return res.status(200).json({ recibido: true });
+                    }
+                    const cancelacion = filas && filas[0];
+                    if (!cancelacion) {
+                        console.error('[mp-webhook] No hay cancelacion pendiente para turno:', turnoId);
+                        return res.status(200).json({ recibido: true });
+                    }
+
+                    if (cancelacion.estado === 'aprobada') {
+                        return res.status(200).json({ recibido: true, ok: true });
+                    }
+
+                    if (estado !== 'approved') {
+                        const nuevoEstado = (estado === 'rejected' || estado === 'cancelled') ? 'rechazada' : 'pendiente';
+                        db.query('update cancelaciones_turno set estado = ?, mp_payment_id = ?, fecha_actualizacion = now() where id = ?', [nuevoEstado, String(paymentId), cancelacion.id]);
+                        return res.status(200).json({ recibido: true, estado: nuevoEstado });
+                    }
+
+                    // Validar monto aprobado >= monto esperado (penalidad 50%)
+                    const montoAprobado = Number(pagoMp?.transaction_amount || 0);
+                    const montoEsperado = Number(cancelacion.monto || 0);
+                    if (montoAprobado < montoEsperado) {
+                        console.error('[mp-webhook] Monto insuficiente:', montoAprobado, '<', montoEsperado);
+                        return res.status(200).json({ recibido: true });
+                    }
+
+                    // Idempotencia por mp_payment_id
+                    db.query('select id from cancelaciones_turno where mp_payment_id = ? and id <> ?', [String(paymentId), cancelacion.id], (errDup, dup) => {
+                        if (errDup) {
+                            console.error('[mp-webhook] Error verificando duplicado:', errDup.message);
+                            return res.status(200).json({ recibido: true });
+                        }
+                        if (dup && dup.length > 0) {
+                            return res.status(200).json({ recibido: true, ok: true });
+                        }
+
+                        db.query(
+                            "update cancelaciones_turno set estado = 'aprobada', mp_payment_id = ?, fecha_actualizacion = now() where id = ? and estado <> 'aprobada'",
+                            [String(paymentId), cancelacion.id],
+                            (errUpd, upd) => {
+                                if (errUpd) {
+                                    console.error('[mp-webhook] Error actualizando cancelacion:', errUpd.message);
+                                    return res.status(200).json({ recibido: true });
+                                }
+                                if (!upd || upd.affectedRows === 0) {
+                                    return res.status(200).json({ recibido: true, ok: true });
+                                }
+
+                                // Borrar turno (como cancelacion normal). Si ya no existe, igual OK.
+                                db.query('select id, id_usuario, id_servicio, fecha_hora_inicio from turnos where id = ?', [cancelacion.id_turno], (errT, turnos) => {
+                                    if (errT) {
+                                        console.error('[mp-webhook] Error buscando turno para borrar:', errT.message);
+                                        return res.status(200).json({ recibido: true });
+                                    }
+                                    const turno = turnos && turnos[0];
+                                    if (!turno) {
+                                        console.log('[mp-webhook] Pago aprobado pero el turno ya no existe (idempotente). turno=', cancelacion.id_turno);
+                                        return res.status(200).json({ recibido: true, ok: true });
+                                    }
+
+                                    db.query('delete from turnos where id = ?', [turno.id], (errDel) => {
+                                        if (errDel) {
+                                            console.error('[mp-webhook] Error eliminando turno tras pago:', errDel.message);
+                                            return res.status(200).json({ recibido: true });
+                                        }
+                                        enviarNotificacionTurno(db, {
+                                            idUsuario: turno.id_usuario,
+                                            idServicio: turno.id_servicio,
+                                            tipo: 'eliminacion',
+                                            anterior: turno.fecha_hora_inicio,
+                                            motivo: 'Cancelacion tardia (penalidad 50% abonada por Mercado Pago)'
+                                        });
+                                        console.log('[mp-webhook] Turno cancelado por penalidad aprobada. turno=', turno.id, 'payment=', paymentId);
+                                        return res.status(200).json({ recibido: true, ok: true, turnoEliminado: true });
+                                    });
+                                });
+                            }
+                        );
+                    });
+                }
+            );
+        } catch (e) {
+            console.error('[mp-webhook] Error inesperado:', e.message);
+            return res.status(200).json({ recibido: true });
+        }
     };
 }
