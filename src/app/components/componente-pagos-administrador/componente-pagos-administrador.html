@@ -73,8 +73,10 @@
         <label>Método:
             <select [value]="filtros.metodo()" (change)="actualizarFiltro('metodo', $event)">
                 <option value="">Todos</option>
-                <option value="efectivo">Efectivo</option>
-                <option value="transferencia">Transferencia</option>
+                <option value="efectivo">efectivo</option>
+                <option value="transferencia">transferencia</option>
+                <option value="debito">debito</option>
+                <option value="credito">credito</option>
             </select>
         </label>
         <label>Monto desde: <input type="number" min="0" [value]="filtros.montoMin()" (input)="actualizarFiltro('montoMin', $event)"></label>

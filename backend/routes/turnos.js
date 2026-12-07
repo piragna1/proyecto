@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { actualizarTurno, eliminarTurno, insertarTurno, insertarTurnoMostrador, obtenerTurnoPorId, obtenerTurnos, solicitarCancelacionTurno } from '../controllers/turnosController.js';
+import { actualizarTurno, eliminarTurno, iniciarPagoTurno, insertarTurno, insertarTurnoMostrador, notificarDeudaTurno, obtenerTurnoPorId, obtenerTurnos, solicitarCancelacionTurno } from '../controllers/turnosController.js';
 import { verificarToken } from '../middlewares/verificarToken.js';
 import { verificarRol } from '../middlewares/verificarRol.js';
 
@@ -15,6 +15,8 @@ export default function (db) {
     router.post('/', verificarToken, insertarTurno(db));
 
     router.post('/:id/solicitar-cancelacion', verificarToken, solicitarCancelacionTurno(db));
+    router.post('/:id/notificar-deuda', verificarToken, verificarRol(['administrador', 'peluquero']), notificarDeudaTurno(db));
+    router.post('/:id/iniciar-pago', verificarToken, iniciarPagoTurno(db));
 
     router.delete('/:id', verificarToken, eliminarTurno(db));
 

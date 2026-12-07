@@ -5,7 +5,8 @@
 import { enviarNotificacionTurno } from '../services/notificacionesService.js';
 import { obtenerPagoMercadoPago } from '../services/mercadoPagoService.js';
 
-const METODOS_VALIDOS = ['efectivo', 'transferencia'];
+const METODOS_MANUALES = ['efectivo', 'transferencia', 'debito', 'credito'];
+const METODOS_VALIDOS = [...METODOS_MANUALES, 'mercadopago'];
 
 export function registrarPago(db) {
     return (req, res) => {
@@ -15,8 +16,8 @@ export function registrarPago(db) {
             return res.status(400).json({ mensaje: "ID de turno inválido" });
         }
 
-        if (!metodo || !METODOS_VALIDOS.includes(metodo)) {
-            return res.status(400).json({ mensaje: "Método de pago inválido (efectivo o transferencia)" });
+        if (!metodo || !METODOS_MANUALES.includes(metodo)) {
+            return res.status(400).json({ mensaje: "Metodo de pago invalido (efectivo, transferencia, debito o credito)" });
         }
 
         db.query(
@@ -144,7 +145,7 @@ export function obtenerPagos(db) {
 
         if (metodo !== undefined && metodo !== '') {
             if (!METODOS_VALIDOS.includes(metodo)) {
-                return res.status(400).json({ mensaje: "Método de pago inválido (efectivo o transferencia)" });
+                return res.status(400).json({ mensaje: "Metodo de pago invalido" });
             }
             condiciones.push('metodo = ?');
             params.push(metodo);
@@ -208,106 +209,243 @@ export function webhookMercadoPago(db) {
             }
 
             const estado = pagoMp?.status;
-            const externalReference = pagoMp?.external_reference;
+            const externalReference = pagoMp?.external_reference || '';
             const metadata = pagoMp?.metadata || {};
-            const turnoId = metadata.turno_id || metadata.turnoId || (externalReference ? Number(String(externalReference).split('-')[1]) : null);
-            const usuarioId = metadata.usuario_id || metadata.usuarioId || (externalReference ? Number(String(externalReference).split('-')[2]) : null);
+            let turnoId = metadata.turno_id || metadata.turnoId;
+            let usuarioId = metadata.usuario_id || metadata.usuarioId;
+            if ((!turnoId || !usuarioId) && externalReference) {
+                const parts = String(externalReference).split('-');
+                if (parts[0] === 'pago' && parts[1] === 'turno') {
+                    turnoId = turnoId || Number(parts[2]);
+                    usuarioId = usuarioId || Number(parts[3]);
+                } else if (parts[0] === 'cancelacion') {
+                    turnoId = turnoId || Number(parts[1]);
+                    usuarioId = usuarioId || Number(parts[2]);
+                }
+            }
+            const esPagoTurno = metadata.tipo === 'pago_turno' || String(externalReference).startsWith('pago-turno-');
 
             if (!turnoId) {
                 console.error('[mp-webhook] Pago sin turno asociado:', paymentId);
                 return res.status(200).json({ recibido: true });
             }
 
-            db.query(
-                "select * from cancelaciones_turno where id_turno = ? and (id_usuario = ? or ? is null) order by id desc limit 1",
-                [turnoId, usuarioId, usuarioId],
-                (errBusq, filas) => {
-                    if (errBusq) {
-                        console.error('[mp-webhook] Error buscando cancelacion:', errBusq.message);
-                        return res.status(200).json({ recibido: true });
-                    }
-                    const cancelacion = filas && filas[0];
-                    if (!cancelacion) {
-                        console.error('[mp-webhook] No hay cancelacion pendiente para turno:', turnoId);
-                        return res.status(200).json({ recibido: true });
-                    }
+            if (esPagoTurno) {
+                return procesarPagoTurnoOnline(db, { paymentId, pagoMp, estado, turnoId, usuarioId, res });
+            }
 
-                    if (cancelacion.estado === 'aprobada') {
-                        return res.status(200).json({ recibido: true, ok: true });
-                    }
-
-                    if (estado !== 'approved') {
-                        const nuevoEstado = (estado === 'rejected' || estado === 'cancelled') ? 'rechazada' : 'pendiente';
-                        db.query('update cancelaciones_turno set estado = ?, mp_payment_id = ?, fecha_actualizacion = now() where id = ?', [nuevoEstado, String(paymentId), cancelacion.id]);
-                        return res.status(200).json({ recibido: true, estado: nuevoEstado });
-                    }
-
-                    // Validar monto aprobado >= monto esperado (penalidad 50%)
-                    const montoAprobado = Number(pagoMp?.transaction_amount || 0);
-                    const montoEsperado = Number(cancelacion.monto || 0);
-                    if (montoAprobado < montoEsperado) {
-                        console.error('[mp-webhook] Monto insuficiente:', montoAprobado, '<', montoEsperado);
-                        return res.status(200).json({ recibido: true });
-                    }
-
-                    // Idempotencia por mp_payment_id
-                    db.query('select id from cancelaciones_turno where mp_payment_id = ? and id <> ?', [String(paymentId), cancelacion.id], (errDup, dup) => {
-                        if (errDup) {
-                            console.error('[mp-webhook] Error verificando duplicado:', errDup.message);
-                            return res.status(200).json({ recibido: true });
-                        }
-                        if (dup && dup.length > 0) {
-                            return res.status(200).json({ recibido: true, ok: true });
-                        }
-
-                        db.query(
-                            "update cancelaciones_turno set estado = 'aprobada', mp_payment_id = ?, fecha_actualizacion = now() where id = ? and estado <> 'aprobada'",
-                            [String(paymentId), cancelacion.id],
-                            (errUpd, upd) => {
-                                if (errUpd) {
-                                    console.error('[mp-webhook] Error actualizando cancelacion:', errUpd.message);
-                                    return res.status(200).json({ recibido: true });
-                                }
-                                if (!upd || upd.affectedRows === 0) {
-                                    return res.status(200).json({ recibido: true, ok: true });
-                                }
-
-                                // Borrar turno (como cancelacion normal). Si ya no existe, igual OK.
-                                db.query('select id, id_usuario, id_servicio, fecha_hora_inicio from turnos where id = ?', [cancelacion.id_turno], (errT, turnos) => {
-                                    if (errT) {
-                                        console.error('[mp-webhook] Error buscando turno para borrar:', errT.message);
-                                        return res.status(200).json({ recibido: true });
-                                    }
-                                    const turno = turnos && turnos[0];
-                                    if (!turno) {
-                                        console.log('[mp-webhook] Pago aprobado pero el turno ya no existe (idempotente). turno=', cancelacion.id_turno);
-                                        return res.status(200).json({ recibido: true, ok: true });
-                                    }
-
-                                    db.query('delete from turnos where id = ?', [turno.id], (errDel) => {
-                                        if (errDel) {
-                                            console.error('[mp-webhook] Error eliminando turno tras pago:', errDel.message);
-                                            return res.status(200).json({ recibido: true });
-                                        }
-                                        enviarNotificacionTurno(db, {
-                                            idUsuario: turno.id_usuario,
-                                            idServicio: turno.id_servicio,
-                                            tipo: 'eliminacion',
-                                            anterior: turno.fecha_hora_inicio,
-                                            motivo: 'Cancelacion tardia (penalidad 50% abonada por Mercado Pago)'
-                                        });
-                                        console.log('[mp-webhook] Turno cancelado por penalidad aprobada. turno=', turno.id, 'payment=', paymentId);
-                                        return res.status(200).json({ recibido: true, ok: true, turnoEliminado: true });
-                                    });
-                                });
-                            }
-                        );
-                    });
-                }
-            );
+            return procesarCancelacionTardia(db, { paymentId, pagoMp, estado, turnoId, usuarioId, res });
         } catch (e) {
             console.error('[mp-webhook] Error inesperado:', e.message);
             return res.status(200).json({ recibido: true });
         }
     };
+}
+
+function procesarCancelacionTardia(db, { paymentId, pagoMp, estado, turnoId, usuarioId, res }) {
+    db.query(
+        "select * from cancelaciones_turno where id_turno = ? and (id_usuario = ? or ? is null) order by id desc limit 1",
+        [turnoId, usuarioId, usuarioId],
+        (errBusq, filas) => {
+            if (errBusq) {
+                console.error('[mp-webhook] Error buscando cancelacion:', errBusq.message);
+                return res.status(200).json({ recibido: true });
+            }
+            const cancelacion = filas && filas[0];
+            if (!cancelacion) {
+                console.error('[mp-webhook] No hay cancelacion pendiente para turno:', turnoId);
+                return res.status(200).json({ recibido: true });
+            }
+
+            if (cancelacion.estado === 'aprobada') {
+                return res.status(200).json({ recibido: true, ok: true });
+            }
+
+            if (estado !== 'approved') {
+                const nuevoEstado = (estado === 'rejected' || estado === 'cancelled') ? 'rechazada' : 'pendiente';
+                db.query('update cancelaciones_turno set estado = ?, mp_payment_id = ?, fecha_actualizacion = now() where id = ?', [nuevoEstado, String(paymentId), cancelacion.id]);
+                return res.status(200).json({ recibido: true, estado: nuevoEstado });
+            }
+
+            const montoAprobado = Number(pagoMp?.transaction_amount || 0);
+            const montoEsperado = Number(cancelacion.monto || 0);
+            if (montoAprobado < montoEsperado) {
+                console.error('[mp-webhook] Monto insuficiente:', montoAprobado, '<', montoEsperado);
+                return res.status(200).json({ recibido: true });
+            }
+
+            db.query('select id from cancelaciones_turno where mp_payment_id = ? and id <> ?', [String(paymentId), cancelacion.id], (errDup, dup) => {
+                if (errDup) {
+                    console.error('[mp-webhook] Error verificando duplicado:', errDup.message);
+                    return res.status(200).json({ recibido: true });
+                }
+                if (dup && dup.length > 0) {
+                    return res.status(200).json({ recibido: true, ok: true });
+                }
+
+                db.query(
+                    "update cancelaciones_turno set estado = 'aprobada', mp_payment_id = ?, fecha_actualizacion = now() where id = ? and estado <> 'aprobada'",
+                    [String(paymentId), cancelacion.id],
+                    (errUpd, upd) => {
+                        if (errUpd) {
+                            console.error('[mp-webhook] Error actualizando cancelacion:', errUpd.message);
+                            return res.status(200).json({ recibido: true });
+                        }
+                        if (!upd || upd.affectedRows === 0) {
+                            return res.status(200).json({ recibido: true, ok: true });
+                        }
+
+                        db.query('select id, id_usuario, id_servicio, fecha_hora_inicio, estado from turnos where id = ?', [cancelacion.id_turno], (errT, turnos) => {
+                            if (errT) {
+                                console.error('[mp-webhook] Error buscando turno para borrar:', errT.message);
+                                return res.status(200).json({ recibido: true });
+                            }
+                            const turno = turnos && turnos[0];
+                            if (!turno) {
+                                console.log('[mp-webhook] Pago aprobado pero el turno ya no existe (idempotente). turno=', cancelacion.id_turno);
+                                return res.status(200).json({ recibido: true, ok: true });
+                            }
+
+                            if (turno.estado === 'cancelado') {
+                                console.log('[mp-webhook] Turno ya estaba cancelado (idempotente). turno=', turno.id);
+                                return res.status(200).json({ recibido: true, ok: true });
+                            }
+                            db.query("update turnos set estado = 'cancelado', motivo_cancelacion = ?, cancelado_en = now() where id = ? and estado = 'activo'", ['Cancelacion tardia (penalidad 50% abonada por Mercado Pago)', turno.id], (errDel, upd) => {
+                                if (errDel) {
+                                    console.error('[mp-webhook] Error cancelando turno tras pago:', errDel.message);
+                                    return res.status(200).json({ recibido: true });
+                                }
+                                if (!upd || upd.affectedRows === 0) {
+                                    console.log('[mp-webhook] Turno ya estaba cancelado (idempotente). turno=', turno.id);
+                                    return res.status(200).json({ recibido: true, ok: true });
+                                }
+                                enviarNotificacionTurno(db, {
+                                    idUsuario: turno.id_usuario,
+                                    idServicio: turno.id_servicio,
+                                    tipo: 'eliminacion',
+                                    anterior: turno.fecha_hora_inicio,
+                                    motivo: 'Cancelacion tardia (penalidad 50% abonada por Mercado Pago)'
+                                });
+                                console.log('[mp-webhook] Turno cancelado por penalidad aprobada. turno=', turno.id, 'payment=', paymentId);
+                                return res.status(200).json({ recibido: true, ok: true, turnoCancelado: true });
+                            });
+                        });
+                    }
+                );
+            });
+        }
+    );
+}
+
+function procesarPagoTurnoOnline(db, { paymentId, pagoMp, estado, turnoId, usuarioId, res }) {
+    db.query(
+        "select * from pagos_online_turno where id_turno = ? and (id_usuario = ? or ? is null) order by id desc limit 1",
+        [turnoId, usuarioId, usuarioId],
+        (errBusq, filas) => {
+            if (errBusq) {
+                console.error('[mp-webhook] Error buscando pago online:', errBusq.message);
+                return res.status(200).json({ recibido: true });
+            }
+            const pagoOnline = filas && filas[0];
+            if (!pagoOnline) {
+                console.error('[mp-webhook] No hay pago online pendiente para turno:', turnoId);
+                return res.status(200).json({ recibido: true });
+            }
+            if (pagoOnline.estado === 'aprobada') {
+                return res.status(200).json({ recibido: true, ok: true });
+            }
+
+            if (estado !== 'approved') {
+                const nuevoEstado = (estado === 'rejected' || estado === 'cancelled') ? 'rechazada' : 'pendiente';
+                db.query('update pagos_online_turno set estado = ?, mp_payment_id = ?, fecha_actualizacion = now() where id = ?', [nuevoEstado, String(paymentId), pagoOnline.id]);
+                return res.status(200).json({ recibido: true, estado: nuevoEstado });
+            }
+
+            const montoAprobado = Number(pagoMp?.transaction_amount || 0);
+            const montoEsperado = Number(pagoOnline.monto || 0);
+            if (montoAprobado < montoEsperado) {
+                console.error('[mp-webhook] Monto insuficiente (pago turno):', montoAprobado, '<', montoEsperado);
+                return res.status(200).json({ recibido: true });
+            }
+
+            db.query('select id from pagos_online_turno where mp_payment_id = ? and id <> ?', [String(paymentId), pagoOnline.id], (errDup, dup) => {
+                if (errDup) {
+                    console.error('[mp-webhook] Error verificando duplicado pago online:', errDup.message);
+                    return res.status(200).json({ recibido: true });
+                }
+                if (dup && dup.length > 0) {
+                    return res.status(200).json({ recibido: true, ok: true });
+                }
+
+                db.query(
+                    "update pagos_online_turno set estado = 'aprobada', mp_payment_id = ?, fecha_actualizacion = now() where id = ? and estado <> 'aprobada'",
+                    [String(paymentId), pagoOnline.id],
+                    (errUpd, upd) => {
+                        if (errUpd) {
+                            console.error('[mp-webhook] Error actualizando pago online:', errUpd.message);
+                            return res.status(200).json({ recibido: true });
+                        }
+                        if (!upd || upd.affectedRows === 0) {
+                            return res.status(200).json({ recibido: true, ok: true });
+                        }
+
+                        db.query('select id from pagos where id_turno = ?', [turnoId], (errPagoExist, pagosExist) => {
+                            if (errPagoExist) {
+                                console.error('[mp-webhook] Error verificando pago existente:', errPagoExist.message);
+                                return res.status(200).json({ recibido: true });
+                            }
+                            if (pagosExist && pagosExist.length > 0) {
+                                console.log('[mp-webhook] Pago de turno ya registrado (idempotente). turno=', turnoId);
+                                return res.status(200).json({ recibido: true, ok: true });
+                            }
+
+                            db.query(
+                                `select t.id as id_turno, t.id_usuario, t.id_servicio, t.fecha_hora_inicio as horario,
+                                        s.tipo as servicio_tipo, s.precio, u.nombre as nombre_cliente, u.telefono as telefono_cliente
+                                 from turnos t
+                                 join servicios s on s.id = t.id_servicio
+                                 join usuarios u on u.id = t.id_usuario
+                                 where t.id = ?`,
+                                [turnoId],
+                                (errTurno, turnos) => {
+                                    if (errTurno) {
+                                        console.error('[mp-webhook] Error buscando turno para registrar pago:', errTurno.message);
+                                        return res.status(200).json({ recibido: true });
+                                    }
+                                    const turno = turnos && turnos[0];
+                                    if (!turno) {
+                                        console.log('[mp-webhook] Pago aprobado pero el turno ya no existe. turno=', turnoId);
+                                        return res.status(200).json({ recibido: true, ok: true });
+                                    }
+
+                                    db.query(
+                                        `insert into pagos (id_turno, id_usuario, monto, metodo, nombre_cliente, servicio_tipo, horario_turno, telefono_cliente)
+                                         values (?,?,?,?,?,?,?,?)`,
+                                        [turno.id_turno, turno.id_usuario, montoAprobado || montoEsperado, 'mercadopago', turno.nombre_cliente, turno.servicio_tipo, turno.horario, turno.telefono_cliente || null],
+                                        (errIns) => {
+                                            if (errIns) {
+                                                console.error('[mp-webhook] Error registrando pago de turno:', errIns.message);
+                                                return res.status(200).json({ recibido: true });
+                                            }
+
+                                            enviarNotificacionTurno(db, {
+                                                idUsuario: turno.id_usuario,
+                                                idServicio: turno.id_servicio,
+                                                tipo: 'pago',
+                                                monto: montoAprobado || montoEsperado,
+                                                metodo: 'mercadopago',
+                                                actual: turno.horario,
+                                            });
+                                            console.log('[mp-webhook] Pago de turno registrado. turno=', turno.id_turno, 'payment=', paymentId);
+                                            return res.status(200).json({ recibido: true, ok: true, pagoRegistrado: true });
+                                        }
+                                    );
+                                }
+                            );
+                        });
+                    }
+                );
+            });
+        }
+    );
 }

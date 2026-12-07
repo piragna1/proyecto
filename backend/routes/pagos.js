@@ -16,8 +16,10 @@ export default function (db) {
     // Retorno publico desde Mercado Pago: redirige al frontend (evita back_urls localhost)
     router.get('/retorno-mp', (req, res) => {
         const frontend = (process.env.FRONTEND_URL || 'http://localhost:4200').replace(/\/$/, '');
-        const estado = ['success', 'failure', 'pending'].includes(String(req.query.cancelacion)) ? String(req.query.cancelacion) : 'pending';
-        return res.redirect(`${frontend}/mis-turnos?cancelacion=${encodeURIComponent(estado)}`);
+        const valor = req.query.resultado || req.query.cancelacion || 'pending';
+        const estado = ['success', 'failure', 'pending'].includes(String(valor)) ? String(valor) : 'pending';
+        const key = req.query.resultado ? 'resultado' : 'cancelacion';
+        return res.redirect(`${frontend}/mis-turnos?${key}=${encodeURIComponent(estado)}`);
     });
 
     return router;

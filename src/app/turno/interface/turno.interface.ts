@@ -10,4 +10,6 @@ export interface Turno {
   motivo?: string;
   pagado?: boolean;
   monto?: number;
+  estado?: 'activo' | 'cancelado';
+  motivoCancelacion?: string | null;
 }

@@ -90,6 +90,35 @@ h2 {
     color: #1d1206;
 }
 
+.card button.pagar {
+    background: linear-gradient(135deg, #34d399 0%, #059669 100%);
+    color: #06281a;
+    border: none;
+}
+
+.aviso-pago-pendiente {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #fcd34d;
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.aviso-pagado {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(34, 197, 94, 0.12);
+    border: 1px solid rgba(34, 197, 94, 0.35);
+    color: #86efac;
+    font-size: 13px;
+    line-height: 1.4;
+    font-weight: 600;
+}
+
 .card button:not([routerLink]):not([ng-reflect-router-link]) {
     background: transparent;
     border: 1px solid rgba(220, 38, 38, 0.4);

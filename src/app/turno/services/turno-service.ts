@@ -38,9 +38,19 @@ export class TurnoService {
   }): Observable<unknown> {
     return this.http.post(this.url + '/mostrador', payload);
   };
-  getTurnos(fecha?: string): Observable<any[]> {
-    const params = fecha ? new HttpParams().set('fecha', fecha) : undefined;
-    return this.http.get<any[]>(this.url, params ? { params } : undefined);
+  getTurnos(filtros?: string | { fecha?: string; desde?: string; hasta?: string; cliente?: string; telefono?: string; servicio?: string; horario?: string; estadoPago?: string }): Observable<any[]> {
+    let params = new HttpParams();
+    if (typeof filtros === 'string') {
+      if (filtros) params = params.set('fecha', filtros);
+    } else if (filtros) {
+      Object.entries(filtros).forEach(([key, value]) => {
+        if (value !== undefined && value !== null && value !== '') {
+          params = params.set(key, value);
+        }
+      });
+    }
+    const hasParams = params.keys().length > 0;
+    return this.http.get<any[]>(this.url, hasParams ? { params } : undefined);
   };
   getTurnoById(id: string | null): Observable<Turno> {
     return this.http.get<Turno>(this.url + '/' + id);
@@ -53,5 +63,11 @@ export class TurnoService {
   };
   solicitarCancelacion(id: string): Observable<any> {
     return this.http.post<any>(this.url + '/' + id + '/solicitar-cancelacion', {});
+  };
+  iniciarPagoTurno(id: string): Observable<any> {
+    return this.http.post<any>(this.url + '/' + id + '/iniciar-pago', {});
+  };
+  notificarDeudaTurno(id: string): Observable<any> {
+    return this.http.post<any>(this.url + '/' + id + '/notificar-deuda', {});
   };
 };

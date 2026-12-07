@@ -3,7 +3,7 @@ export interface Pago {
   id_turno?: string | null;
   id_usuario?: string | null;
   monto: number;
-  metodo: 'efectivo' | 'transferencia';
+  metodo: 'efectivo' | 'transferencia' | 'debito' | 'credito' | 'mercadopago';
   fecha_pago?: string;
   nombre_cliente?: string;
   telefono_cliente?: string;

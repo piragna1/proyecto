@@ -20,7 +20,7 @@
             <circle cx="100" cy="100" r="52" fill="none" stroke="#8b9bb0" stroke-width="6" />
             <path d="M 78 78 L 122 122 M 122 78 L 78 122" stroke="#94a3b8" stroke-width="7" stroke-linecap="round" />
         </svg>
-        <p>No tienes turnos pendientes</p>
+        <p>No tienes turnos</p>
     </div>
     } @else {
     <div class="card-container">
@@ -28,9 +28,17 @@
         <div class="card">
             <h3>{{item.servicio.tipo}}</h3>
             <p>{{ item.fechaHoraInicio }}</p>
-            <h5>${{item.servicio.precio}}</h5>
+            <h5>${{item.pagado && item.monto != null ? item.monto : item.servicio.precio}}</h5>
+            @if (item.pagado) {
+            <p class="aviso-pagado">Este turno ya fue abonado.</p>
+            } @else if (esPasado(item)) {
+            <p class="aviso-pago-pendiente">Este turno ya pas? y ten?s el pago pendiente.</p>
+            <button class="pagar" (click)="pagarTurno(item)">Pagar con Mercado Pago</button>
+            } @else {
             <button [routerLink]="['/modificar-turno-usuario',item.id]">Modificar</button>
             <button (click)="confirmarCancelacion(item)">Cancelar</button>
+            <button class="pagar" (click)="pagarTurno(item)">Pagar con Mercado Pago</button>
+            }
         </div>
         }
     </div>
@@ -39,9 +47,9 @@
 
 <app-confirmar-eliminacion
     [visible]="!!itemACancelar()"
-    [titulo]="'Confirmar cancelación'"
+    [titulo]="'Confirmar cancelaci?n'"
     [mensaje]="mensajeCancelacion"
-    [textoAccion]="'Sí, cancelar turno'"
+    [textoAccion]="'S?, cancelar turno'"
     (confirmar)="ejecutarCancelacion()"
     (cancelar)="cancelarCancelacion()">
 </app-confirmar-eliminacion>
