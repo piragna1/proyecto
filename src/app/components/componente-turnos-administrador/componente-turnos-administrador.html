@@ -125,7 +125,7 @@
         <tbody>
             @for (item of turnosOrdenados(); track $index) {
             <tr>
-                <td data-label="Cliente"><span class="td-valor">{{item.usuario?.nombre}}</span></td>
+                <td data-label="Cliente"><span class="td-valor" style="display:inline-flex;align-items:center;gap:6px"><button type="button" (click)="abrirInfoCliente(item)" aria-label="Ver info del cliente" title="Info del cliente" style="width:20px;height:20px;padding:0;border-radius:50%;border:1px solid rgba(245,185,66,.55);background:transparent;color:#f0b45a;font:700 .7rem/1 sans-serif;cursor:pointer;flex:0 0 20px">i</button><span>{{item.usuario?.nombre}}</span></span></td>
                 <td data-label="Teléfono"><span class="td-valor">{{item.usuario?.telefono || '-'}}</span></td>
                 <td data-label="Servicio"><span class="td-valor">{{item.servicio.tipo}} - ${{ item.pagado && item.monto != null ? item.monto : item.servicio.precio }}</span></td>
                 <td data-label="Horario"><span class="td-valor">{{ item.fechaHoraInicio }}</span></td>
@@ -158,6 +158,19 @@
     </table>
     </div>
 </section>
+
+@if (infoCliente()) {
+<div class="modal-overlay" (click)="cerrarInfoCliente()">
+    <div class="modal modal-info" (click)="$event.stopPropagation()">
+        <h3>Info del cliente</h3>
+        <p class="modal-datos">{{ infoCliente()!.nombre }}</p>
+        <p class="info-turnos">Turnos reservados: {{ infoCliente()!.reservados }} - Turnos pagados: {{ infoCliente()!.pagados }}</p>
+        <div class="modal-acciones">
+            <button type="button" class="cancelar" (click)="cerrarInfoCliente()">Cerrar</button>
+        </div>
+    </div>
+</div>
+}
 
 @if (cobrarTurno) {
 <div class="modal-overlay" [class.cerrando]="cerrandoCobro" (click)="cerrarCobro()">

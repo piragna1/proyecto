@@ -168,7 +168,9 @@ export function obtenerTurnos(db) {
                 s.precio as servicio_precio,
                 t.estado,
                 t.motivo_cancelacion,
-                t.cancelado_en
+                t.cancelado_en,
+                (select count(*) from turnos tr where tr.id_usuario = t.id_usuario and tr.estado = 'activo') as turnos_reservados,
+                (select count(distinct tp.id) from turnos tp inner join pagos p2 on p2.id_turno = tp.id where tp.id_usuario = t.id_usuario and tp.estado = 'activo') as turnos_pagados
             from turnos t
             join usuarios u on u.id = t.id_usuario
             join servicios s on s.id = t.id_servicio

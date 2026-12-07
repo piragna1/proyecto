@@ -148,7 +148,9 @@ export class ComponenteTurnosAdministrador implements OnInit {
             pagado: Number(element.pagado) === 1,
             monto: element.monto_pagado != null ? Number(element.monto_pagado) : undefined,
             estado: element.estado || 'activo',
-            motivoCancelacion: element.motivo_cancelacion || null
+            motivoCancelacion: element.motivo_cancelacion || null,
+            turnosReservados: Number(element.turnos_reservados ?? 0),
+            turnosPagados: Number(element.turnos_pagados ?? 0)
           };
           this.ts.setTurnosSignal(turno);
         });
@@ -330,6 +332,7 @@ export class ComponenteTurnosAdministrador implements OnInit {
   };
 
   notificandoId = signal<string | null>(null);
+  infoCliente = signal<{ nombre: string; reservados: number; pagados: number } | null>(null);
 
   esPasado(fechaHoraInicioRaw: string | undefined): boolean {
     if (!fechaHoraInicioRaw) return false;
@@ -349,5 +352,17 @@ export class ComponenteTurnosAdministrador implements OnInit {
         this.toast.mostrarMensaje(mensajeDeError(err, 'No se pudo enviar el aviso de deuda'), true);
       }
     });
+  }
+
+  abrirInfoCliente(turno: Turno) {
+    this.infoCliente.set({
+      nombre: turno.usuario?.nombre || 'Cliente',
+      reservados: turno.turnosReservados ?? 0,
+      pagados: turno.turnosPagados ?? 0
+    });
+  }
+
+  cerrarInfoCliente() {
+    this.infoCliente.set(null);
   }
 };

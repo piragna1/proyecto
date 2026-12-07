@@ -12,4 +12,6 @@ export interface Turno {
   monto?: number;
   estado?: 'activo' | 'cancelado';
   motivoCancelacion?: string | null;
+  turnosReservados?: number;
+  turnosPagados?: number;
 }
