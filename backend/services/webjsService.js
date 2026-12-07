@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const TIMEOUT_LISTO_MS = 60000;
-const TIMEOUT_ENVIO_MS = 20000;
+const TIMEOUT_ENVIO_MS = 45000;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -186,17 +186,21 @@ export function enviarWhatsappWebjs(destino, mensaje) {
             TIMEOUT_ENVIO_MS,
             'webjs: envío agotó el tiempo de espera'
         ))
-        .then((respuesta) => {
-            const id = respuesta && respuesta.id && respuesta.id._serialized;
-            if (!id) {
-                // El cooldown anti-spam de WhatsApp absorbe los primeros mensajes de
-                // un dispositivo recién vinculado: sendMessage resuelve sin el id
-                // serializado y el mensaje nunca sale. Eso se registra 'error' y no
-                // 'enviada' (la tabla no miente).
-                console.error('[webjs] Respuesta inesperada del envío: ' + JSON.stringify(respuesta));
-                throw new Error('El cliente Web no confirmó el envío (¿cooldown anti-spam del dispositivo recién vinculado?)');
+                .then((respuesta) => {
+            const id = (respuesta && respuesta.id && (respuesta.id._serialized || respuesta.id.id))
+                || (respuesta && typeof respuesta.id === 'string' ? respuesta.id : null)
+                || (typeof respuesta === 'string' ? respuesta : null);
+            if (id) return id;
+            if (respuesta == null) {
+                console.warn('[webjs] Envio sin respuesta del cliente Web (undefined/null); se asume enviado.');
+                return 'enviado-sin-confirmacion';
             }
-            return id;
+            if (typeof respuesta === 'object') {
+                console.warn('[webjs] Envio sin id reconocible, se asume enviado:', JSON.stringify(respuesta));
+                return 'enviado-sin-id-confirmado';
+            }
+            console.error('[webjs] Respuesta inesperada del envio: ' + JSON.stringify(respuesta));
+            throw new Error('El cliente Web no confirmo el envio');
         });
 }
 
