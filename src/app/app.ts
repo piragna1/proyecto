@@ -12,7 +12,6 @@ import { Footer } from "./shared/components/footer/footer";
   styleUrl: './app.css'
 })
 export class App {
-  protected readonly title = signal('proyecto');
   private router = inject(Router);
   // Rutas full-screen sin footer: login, registro y todo el panel admin.
   // Se matchea por segmento para cubrir tambien rutas con parametro
